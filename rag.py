@@ -17,7 +17,6 @@ from ingest import vector_store, list_books
 from system_prompt import SYSTEM_PROMPT
 
 
-# Initialize the Groq model.
 llm = ChatGroq(
     api_key=GROQ_API_KEY,
     model=MODEL_NAME,
@@ -25,7 +24,6 @@ llm = ChatGroq(
     max_tokens=MAX_ANSWER_TOKENS,
 )
 
-# Define the prompt using LangChain's prompt template.
 prompt = ChatPromptTemplate.from_messages([
     ("system", SYSTEM_PROMPT),
     (
@@ -43,60 +41,60 @@ Answer:
     ),
 ])
 
-# LCEL pipeline: Prompt -> LLM -> String output.
 rag_chain = prompt | llm | StrOutputParser()
 
 
 def normalize_text(text: str) -> str:
-    """Normalize text to make book-title matching easier."""
-
-    return re.sub(
-        r"[^a-z0-9]+",
-        " ",
-        text.lower(),
-    ).strip()
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
 
 
-def find_book_title(question: str) -> str | None:
-    """Detect whether the question explicitly mentions an uploaded book."""
-
+def find_book_titles(question: str) -> list[str]:
     normalized_question = f" {normalize_text(question)} "
+    matched_books = []
 
     for filename in list_books():
         title = Path(filename).stem
         normalized_title = normalize_text(title)
 
-        if (
-            normalized_title
-            and f" {normalized_title} " in normalized_question
-        ):
-            return filename
+        if normalized_title and f" {normalized_title} " in normalized_question:
+            matched_books.append(filename)
 
-    return None
+    return matched_books
 
 
 def retrieve_documents(question: str):
-    """Retrieve relevant chunks from one book or across all books."""
+    matched_books = find_book_titles(question)
 
-    book_name = find_book_title(question)
+    # If multiple book titles are mentioned, retrieve from each book separately.
+    if len(matched_books) > 1:
+        documents = []
 
-    search_filter = None
+        for book_name in matched_books:
+            book_documents = vector_store.similarity_search(
+                query=question,
+                k=TOP_K,
+                filter={"source": book_name},
+            )
+            documents.extend(book_documents)
 
-    if book_name:
-        search_filter = {"source": book_name}
+        return documents
 
-    documents = vector_store.similarity_search(
+    # If one book title is mentioned, restrict retrieval to that book.
+    if len(matched_books) == 1:
+        return vector_store.similarity_search(
+            query=question,
+            k=TOP_K,
+            filter={"source": matched_books[0]},
+        )
+
+    # If no title is mentioned, search across all uploaded books.
+    return vector_store.similarity_search(
         query=question,
         k=TOP_K,
-        filter=search_filter,
     )
-
-    return documents
 
 
 def format_context(documents) -> str:
-    """Format retrieved documents with their source information."""
-
     context_parts = []
 
     for document in documents:
@@ -118,8 +116,6 @@ def format_context(documents) -> str:
 
 
 def stream_answer(question: str):
-    """Retrieve context and stream a grounded answer from Groq."""
-
     documents = retrieve_documents(question)
 
     if not documents:
@@ -128,7 +124,6 @@ def stream_answer(question: str):
 
     context = format_context(documents)
 
-    # Stream the response from the LCEL pipeline.
     for token in rag_chain.stream({
         "context": context,
         "question": question,
